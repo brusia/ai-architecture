@@ -6,7 +6,7 @@
 
 ## Контекст
 
-`eai-migration-copilot` ведёт инженера по 14-фазному протоколу миграции модели: читает и правит код в
+`eai-migration-agent` ведёт инженера по 14-фазному протоколу миграции модели: читает и правит код в
 репозитории, запускает команды в терминале, вызывает self-hosted LLM ([ADR-001](adr-001-llm-hosting.md)),
 принимает решение о допустимой просадке точности и раздаёт накопленные skills всей команде
 ([ADR-002](adr-002-data-pipeline-for-agent-experience.md), [ADR-003](adr-003-hybrid-skill-distribution-gateway.md)).

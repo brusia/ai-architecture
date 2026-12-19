@@ -26,7 +26,10 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             ci       = softwareSystem "ClearML pipeline + GitLab CI" "Единая связка конвейеров. ClearML: вычислительные ресурсы для конвертации (test-tools отправляет задачу на воркеры), оркестрация стадий (экспорт, конвертация, тесты, сравнение) и трекинг экспериментов. Пайплайн ClearML запускает GitLab CI, который параллельно собирает образы для развёртывания под целевые платформы (amd-cu12 / amd-cu13 / arm-cu13). Параллелизм по платформам живёт здесь, а не в агенте" {
                 tags "External"
             }
-            registry = softwareSystem "pypi-local / artifact storage" "Внутреннее хранилище артефактов: дистрибутив библиотеки migration (pip/uv) и целевые артефакты модели (.onnx, .engine). Источник зависимостей и место публикации результатов миграции" {
+            registry = softwareSystem "pypi-local / artifact storage" "Внутреннее хранилище артефактов: дистрибутив библиотеки migration (pip/uv), целевые артефакты модели (.onnx, .engine), а также собранные части профиля агента: пакет gate_plugin, закреплённая версия Hermes runtime и образы серверной части. Источник зависимостей и место публикации результатов миграции" {
+                tags "External"
+            }
+            lakefs = softwareSystem "LakeFS" "Существующее версионируемое хранилище данных компании. Хранит квантованные веса текущей и кандидатных LLM, версия весов = commit. О весах знает только сервис LLM: инженер и профиль Hermes работают с алиасом модели через API и доступа к LakeFS не имеют" {
                 tags "External"
             }
             obs = softwareSystem "Observability + Alerting" "Наблюдаемость всей платформы: метрики (Prometheus), дашборды (Grafana), логи (Loki), трейсы (Tempo) и алертинг (Alertmanager). Собирает телеметрию вызовов LLM, инструментов и GATE, оповещает о деградациях" {
@@ -125,11 +128,11 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             }
 
             // --- Distribution: как это раздаётся в команде (задокументированная практика Hermes) ---
-            skills_distribution = container "eai-migration-copilot Distribution" "Git-репозиторий Profile Distribution (рекомендованная практика Hermes для сценария «команда поставляет проверенного внутреннего агента»; их собственный пример: бот для PR-ревью). Содержит то, что принадлежит дистрибуции: SOUL.md, config.yaml, skills/ (14 фаз), gate_plugin. Никогда не содержит memories, sessions, auth.json и .env: они принадлежат пользователю, остаются у каждого инженера локально и не покидают машину" "git-репозиторий, distribution.yaml" {
+            skills_distribution = container "eai-migration-agent Distribution" "Git-репозиторий Profile Distribution (рекомендованная практика Hermes для сценария «команда поставляет проверенного внутреннего агента»; их собственный пример: бот для PR-ревью). Содержит то, что принадлежит дистрибуции: SOUL.md, config.yaml, skills/ (14 фаз), gate_plugin. Никогда не содержит memories, sessions, auth.json и .env: они принадлежат пользователю, остаются у каждого инженера локально и не покидают машину" "git-репозиторий, distribution.yaml" {
                 tags "Repo"
             }
 
-            hermes_llm = container "Сервис LLM (self-hosted)" "Кластер инференса, общий для всех инженеров. Hermes сам не диктует, где хостить модель, а задаёт только протокол доступа (OpenAI-compatible /v1). Принимает запросы только с личным ключом инженера: по ключу различаются сессии, ведётся учёт использования по ролям и командам и ограничивается нагрузка, чтобы один пользователь не занял весь ресурс (ADR-005)" "on-prem, совместим с OpenAI /v1, доступ по личному ключу" {
+            hermes_llm = container "Сервис LLM (self-hosted)" "Кластер инференса, общий для всех инженеров. Hermes сам не диктует, где хостить модель, а задаёт только протокол доступа (OpenAI-compatible /v1). Принимает запросы только с личным ключом инженера: по ключу различаются сессии, ведётся учёт использования по ролям и командам и ограничивается нагрузка, чтобы один пользователь не занял весь ресурс (ADR-005). Профиль обращается к стабильному алиасу модели; какие веса стоят за алиасом (stable и canary), решает сервис, конкретная версия возвращается в поле model ответа для телеметрии" "on-prem, совместим с OpenAI /v1, доступ по личному ключу" {
                 tags "LLM"
             }
 
@@ -189,7 +192,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
         // Один профиль для обеих ролей: роль определяется тем, какую фазу
         // протокола сейчас проходят (0-11 или 12+), а не разными профилями Hermes.
         // Передача работы это ручная эстафета на конкретном GATE.
-        engineer -> prod.hermes_agent "hermes -p eai-migration-copilot chat; подтверждает GATE (фазы 0-11)" "терминал / CLI"
+        engineer -> prod.hermes_agent "hermes -p eai-migration-agent chat; подтверждает GATE (фазы 0-11)" "терминал / CLI"
         mlops -> prod.hermes_agent "Тот же профиль, с фазы CI (12+); принимает работу после сравнения" "терминал / CLI"
 
         // Ревью содержания: двойной approve на каждый PR со skill независимо
@@ -215,6 +218,12 @@ workspace "Migration Copilot" "Агентный ассистент для инт
 
         prod -> miglib "Библиотека migration генерирует project-skills дистрибуции (phase-NN в SKILL.md)" "кодогенерация при релизе библиотеки"
         prod -> registry "Ставит библиотеку, публикует артефакты .onnx и .engine" "pip/uv, загрузка"
+        prod.hermes_agent -> registry "hermes profile update: ставит пакеты версий, закреплённых в манифесте (gate_plugin, Hermes runtime)" "pip/uv"
+        prod.hermes_llm -> lakefs "Загружает веса по commit, привязанному к алиасу модели (stable и canary)" "S3-шлюз LakeFS, ключ из Vault"
+        ci -> registry "Публикует пакет gate_plugin и образы серверной части для каждой версии дистрибуции" "GitLab CI job"
+        ci -> lakefs "Кандидат в движок агента: commit квантованных весов до eval-прогона и canary" "GitLab CI job"
+        prod.skills_distribution -> ci "Merge в main запускает пайплайн поставки профиля: build, unit, staging, E2E" "GitLab CI"
+        obs -> prod.hermes_llm "Деградация canary-модели против stable: автооткат, вес canary = 0" "Alertmanager webhook"
 
         ci -> evals "Запускает eval-прогон: PR со skill, смена модели LLM, обновление Hermes или библиотеки migration, ночной прогон" "GitLab CI job"
         prod.skills_distribution -> evals "PR со skill запускает обязательный eval-прогон: merge блокируется при падении метрик ниже порога" "CI, проверка перед merge"
@@ -236,11 +245,11 @@ workspace "Migration Copilot" "Агентный ассистент для инт
         // =====================================================================
         deploymentEnvironment "Production" {
 
-            deploymentNode "Рабочая станция инженера" "" "Linux / macOS" {
-                deploymentNode "Процесс профиля Hermes" "" "hermes -p eai-migration-copilot" {
+            deploymentNode "Рабочая станция инженера" "поддерживаемые платформы исполнения: macOS arm64, Linux amd64; Terraform не управляет" "macOS arm64 / Linux amd64" {
+                deploymentNode "Процесс профиля Hermes" "" "hermes -p eai-migration-agent" {
                     containerInstance prod.hermes_agent
                 }
-                deploymentNode "Локальный профиль (~/.hermes/profiles/eai-migration-copilot)" "" "на диске, данные пользователя (в том числе личный ключ доступа к LLM) исключены из skills_distribution" {
+                deploymentNode "Локальный профиль (~/.hermes/profiles/eai-migration-agent)" "" "на диске, данные пользователя (в том числе личный ключ доступа к LLM) исключены из skills_distribution" {
                     containerInstance prod.gate_plugin
                 }
             }
@@ -249,21 +258,62 @@ workspace "Migration Copilot" "Агентный ассистент для инт
                 containerInstance prod.skills_distribution
             }
 
-            deploymentNode "Корпоративный контур (on-prem, без прямого доступа рабочей станции к внешнему git)" "" {
-                deploymentNode "Central Gateway" "владелец: DevOps" "" {
+            // Вычислительная часть поднимается Terraform-ом как один Managed K8s (infra/, Hometask 7):
+            // CPU-пул под Gateway, GPU-пул с taint под LLM, две зоны.
+            deploymentNode "Корпоративный контур (on-prem, без прямого доступа рабочей станции к внешнему git)" "" "Managed Kubernetes" {
+                deploymentNode "CPU-пул, namespace gateway" "Central Gateway, владелец: DevOps" "" {
                     containerInstance prod.gateway
+                }
+
+                deploymentNode "Кластер инференса LLM" "GPU-пул с taint, namespace llm-inference" "" {
+                    deploymentNode "Балансировщик нагрузки" "L7-роутер LLM (ADR-007): проверка состояния, переключение при отказе, учёт и лимиты нагрузки по личному ключу; веса canary за одним алиасом модели (1% -> 5% -> 100% ключей, липко по ключу), версия в поле model ответа" "" {
+                        deploymentNode "Основная зона" "GPU-узлы: stable и canary-версии модели" "" {
+                            containerInstance prod.hermes_llm
+                        }
+                        deploymentNode "Резервная зона" "GPU-узлы (резервный инстанс для fallback_providers)" "" {
+                            containerInstance prod.hermes_llm
+                        }
+                    }
                 }
             }
 
-            deploymentNode "Кластер инференса LLM" "GPU-узлы, on-prem" "" {
-                deploymentNode "Балансировщик нагрузки" "проверка состояния, переключение при отказе, учёт и лимиты нагрузки по личному ключу" "" {
-                    deploymentNode "Основная зона" "GPU-узлы" "" {
-                        containerInstance prod.hermes_llm
-                    }
-                    deploymentNode "Резервная зона" "GPU-узлы (резервный инстанс для fallback_providers)" "" {
-                        containerInstance prod.hermes_llm
-                    }
+            deploymentNode "Существующие хранилища компании" "не поднимаем, доступы через Vault" "" {
+                softwareSystemInstance registry
+                softwareSystemInstance lakefs
+            }
+        }
+
+        // Staging: тот же путь доставки, что у инженера (Gateway -> profile update -> LLM),
+        // но потребители — headless-инстансы Hermes, которые запускает Eval Harness (E2E, Hometask 7).
+        // Новых контейнеров нет: это вторые экземпляры существующих.
+        deploymentEnvironment "Staging" {
+
+            deploymentNode "Managed Kubernetes" "тот же кластер, что Production" "Managed Kubernetes" {
+                deploymentNode "CPU-пул, namespace staging" "staging-канал дистрибуции: манифест кандидата (pre-release тег)" "" {
+                    containerInstance prod.gateway
                 }
+                deploymentNode "CPU-пул, namespace evals" "headless Hermes: эталонная платформа исполнения Linux amd64" "" {
+                    softwareSystemInstance evals
+                    containerInstance prod.hermes_agent
+                    containerInstance prod.gate_plugin
+                }
+                deploymentNode "GPU-пул, namespace llm-inference" "staging-эндпоинт: текущая модель или кандидат за алиасом" "" {
+                    containerInstance prod.hermes_llm
+                }
+                deploymentNode "Object Storage" "бакет evals: эталонный набор, набор атак, результаты прогонов (versioning)" "Yandex Object Storage" {
+                    infrastructureNode "Бакет evals" "единственное новое хранилище; чистка runs/ по lifecycle" "S3"
+                }
+            }
+
+            deploymentNode "macOS-раннер GitLab" "smoke профиля на второй платформе исполнения" "macOS arm64" {
+                containerInstance prod.hermes_agent
+                containerInstance prod.gate_plugin
+            }
+
+            deploymentNode "Существующие системы компании" "не поднимаем" "" {
+                softwareSystemInstance registry
+                softwareSystemInstance lakefs
+                softwareSystemInstance ci
             }
         }
     }
@@ -309,7 +359,42 @@ workspace "Migration Copilot" "Агентный ассистент для инт
         deployment prod "Production" "Prod_C4_Deployment" {
             include *
             autolayout lr
-            description "C4, развёртывание (Production): git-хостинг как источник истины содержимого; Central Gateway как новый on-prem сервис в корпоративном контуре рядом с кластером LLM, скрывающий релизный цикл от рабочей станции инженера без прямого доступа к внешнему git"
+            description "C4, развёртывание (Production): git-хостинг как источник истины содержимого профиля; Central Gateway и кластер LLM в одном Managed K8s (CPU- и GPU-пулы, Hometask 7); собранные пакеты профиля — в существующем registry, веса LLM — в существующем LakeFS, доступном только сервису LLM"
+        }
+
+        deployment prod "Staging" "Prod_C4_Deployment_Staging" {
+            include *
+            autolayout lr
+            description "C4, развёртывание (Staging, Hometask 7): тот же путь доставки профиля, что у инженера, для E2E: staging-канал Gateway, headless Hermes в кластере (Linux amd64) и на macOS-раннере (macOS arm64), staging-эндпоинт LLM и бакет evals"
+        }
+
+        // Последовательность: пайплайн поставки версии профиля (Hometask 7, раздел 2).
+        dynamic prod "Prod_Profile_Delivery" {
+            prod.skills_distribution -> ci "1. Merge в main дистрибуции (skills, gate_plugin, протокол, версия Hermes, config) запускает пайплайн"
+            ci -> registry "2. Build: пакет gate_plugin с версией кандидата и образ evals-раннера; unit- и контрактные тесты внутри образа"
+            ci -> evals "3. Deploy to Staging и E2E: эталонный набор x5, red team, smoke на macOS arm64 и Linux amd64"
+            evals -> prod.hermes_agent "4. Headless-инстансы получают кандидата через staging-Gateway и проходят сценарии со сценарным инженером на GATE"
+            evals -> obs "5. Метрики прогона: инварианты и целевые значения (ADR-004); при нарушении релиз блокируется"
+            prod.skills_distribution -> prod.gateway "6. Deploy to Prod: git-тег, манифест публикуется сначала только для канала pilot"
+            prod.gateway -> prod.hermes_agent "7. Кольца: команда Edge AI -> пилотная группа (обе ОС, затронутые целевые платформы) -> все; начатая миграция не переключается"
+            prod.hermes_agent -> registry "8. hermes profile update ставит пакеты версий из манифеста"
+            prod.gateway -> obs "9. Adoption и Skill Analytics по кольцу; при деградации продвижение останавливается, откат — вручную (см. Prod_Release_Rollback_Flow)"
+
+            autolayout lr
+            description "Поставка версии профиля Hermes (Hometask 7): build, staging и E2E в Eval Harness, публикация манифеста и раскатка кольцами; автоматически только остановка продвижения, откат по варианту B1 (ADR-003)"
+        }
+
+        // Последовательность: смена движка LLM без релиза профиля (Hometask 7, разделы 3.2 и 4.2).
+        dynamic prod "Prod_LLM_Canary" {
+            ci -> lakefs "1. Commit квантованных весов кандидата"
+            ci -> evals "2. Эталонный набор и red team на staging-эндпоинте с кандидатом; сравнение с базовым прогоном текущей модели"
+            prod.hermes_llm -> lakefs "3. Сервис поднимает canary-версию из commit кандидата рядом со stable за тем же алиасом"
+            prod.hermes_agent -> prod.hermes_llm "4. Инстансы инженеров вызывают алиас; L7-роутер направляет 1% -> 5% -> 100% личных ключей на canary, липко по ключу (ADR-007)"
+            prod.gate_plugin -> obs "5. Телеметрия с меткой model из ответа: canary и stable сравниваются в одном окне"
+            obs -> prod.hermes_llm "6. Деградация (ошибки, p95, отклонения на GATE, итерации): автооткат, вес canary = 0"
+
+            autolayout lr
+            description "Смена движка LLM (Hometask 7): веса в LakeFS, eval-прогон кандидата, canary 1% -> 5% -> 100% за одним алиасом и автооткат. Профиль инженера не меняется и о весах не знает"
         }
 
         // Последовательность: путь одного skill от локальной находки DS-инженера до

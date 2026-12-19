@@ -28,6 +28,9 @@
 DS-инженер либо инженер оптимизации (вместо ручной интеграции он использует агента, автоматизирующего большую часть работы).
 
 - [Разработка стратегии, оценка рисков и дорожной карты AI-проекта](docs/strategy_and_roadmap/strategy.md)
+- [Архитектура MVP](docs/architecture/mvp/architecture.md) и [Production-архитектура](docs/architecture/prod/architecture.md)
 - [ADR-001: Выбор способа хостинга LLM (SaaS vs Self-hosted)](docs/decisions/adr-001-llm-hosting.md)
 - [ADR-002: Пайплайн данных для обновления «опыта агента» (team-memory)](docs/decisions/adr-002-data-pipeline-for-agent-experience.md)
 - [ADR-003: Гибридная топология раздачи skills-банка (Central Gateway)](docs/decisions/adr-003-hybrid-skill-distribution-gateway.md)
+- [ADR-004: Комплекс обеспечения качества: безопасность, тестирование и наблюдаемость](docs/decisions/adr-004-quality-assurance-security-observability.md)
+- [ADR-005: Контур качества](docs/decisions/adr-005-existing-components.md)
