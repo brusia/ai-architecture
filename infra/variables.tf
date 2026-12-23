@@ -119,7 +119,7 @@ variable "gpu_node_group" {
   description = <<-EOT
     GPU-пул под self-hosted LLM-сервис (ADR-001), taint на llm-inference.
     Минимум нод: основная зона держит stable и canary одновременно (min_primary >= 2),
-    резервная — stable для fallback_providers (min_reserve >= 1). Расчёт — ADR-007, Capacity Planning.
+    резервная — stable для fallback_providers (min_reserve >= 1). Расчёт — Capacity Planning.
   EOT
   type = object({
     platform_id   = string

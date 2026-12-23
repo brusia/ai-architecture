@@ -34,3 +34,6 @@ DS-инженер либо инженер оптимизации (вместо �
 - [ADR-003: Гибридная топология раздачи skills-банка (Central Gateway)](docs/decisions/adr-003-hybrid-skill-distribution-gateway.md)
 - [ADR-004: Комплекс обеспечения качества: безопасность, тестирование и наблюдаемость](docs/decisions/adr-004-quality-assurance-security-observability.md)
 - [ADR-005: Контур качества](docs/decisions/adr-005-existing-components.md)
+- [Hometask 8: High-Load — кэширование, масштабирование, асинхронная обработка](docs/hometasks/08/high-load.md) (учебный сценарий, не целевая архитектура)
+- Реализация (профиль Hermes, `gate_plugin`, демо-стенд, evals, нагрузочный тест) — репозиторий
+  `eai-migration-agent`; расхождения реализации с ADR/C4 — его `docs/architecture-divergences.md`.

@@ -1,246 +1,246 @@
 # Архитектура системы (Production): агент интеграции библиотеки миграции на Hermes
 
-Целевая (to-be) production-архитектура: раннером выступает **Hermes Agent** в **гибридной
-топологии** (Central + Local Gateway) с накоплением опыта (skills/memory), self-hosted
-LLM-сервисом и полным набором production-решений — мониторинг, алертинг, CI/CD, безопасность.
-Ключевой инвариант: **код проектов и промпты не покидают периметр** — инференс идёт на
-self-hosted LLM-сервисе, в центр синхронизируются только обезличенные skills и статистика.
+Целевая (to-be) production-архитектура. Раннер — **Hermes Agent**: один и тот же профиль `eai-migration-agent`
+(Profile Distribution) у DS- и MLOps-инженера. Наш код — только плагин **`gate_plugin`** на хуках Hermes. Skills
+раздаются через **Central Gateway**, источник истины — git. Модель — self-hosted LLM-сервис.
+
+Ключевой инвариант: **код проектов и промпты не покидают периметр**. Инференс идёт на self-hosted LLM, memory и
+сессии остаются на машине инженера, в Central Gateway уходят только версия профиля и обезличенные счётчики.
+
+Источник истины по структуре — [`../workspace.dsl`](../workspace.dsl); решения — в
+[ADR-001](../../decisions/adr-001-llm-hosting.md), [ADR-002](../../decisions/adr-002-data-pipeline-for-agent-experience.md),
+[ADR-003](../../decisions/adr-003-hybrid-skill-distribution-gateway.md),
+[ADR-004](../../decisions/adr-004-quality-assurance-security-observability.md) и
+[ADR-005](../../decisions/adr-005-existing-components.md). Этот документ связывает их и не повторяет целиком.
+
+> Диаграммы C1–C4 ведутся в Structurizr DSL, ниже указаны имена view. Отрендерить:
+> `structurizr export -workspace workspace.dsl -format mermaid` или открыть онлайн на
+> [structurizr.com/dsl](https://structurizr.com/dsl).
 
 ## C1. System Context Diagram
 
-Кто и с чем взаимодействует на уровне системы в целом.
-
-> Диаграмма ведётся в Structurizr DSL: [`../workspace.dsl`](../workspace.dsl), view `Prod_C1_Context`.
-> Отрендерить: `structurizr export -workspace workspace.dsl -format mermaid` или открыть онлайн на [structurizr.com/dsl](https://structurizr.com/dsl).
+View `Prod_C1_Context`: с кем и с чем взаимодействует система в целом.
 
 ---
 
 ## C2. Container Diagram
 
-Контейнеры (в терминах C4) production-системы. **Гибридная топология**: один Central Gateway
-на команду + Local Gateway у каждого инженера. «Тяжёлые» шаги (convert ONNX→TRT, тесты) — в
-ClearML через GitLab CI. Инференс — на выделенном self-hosted LLM-сервисе.
+View `Prod_C2_Container`.
 
-> Диаграмма ведётся в Structurizr DSL: [`../workspace.dsl`](../workspace.dsl), view `Prod_C2_Container`.
-> Отрендерить: `structurizr export -workspace workspace.dsl -format mermaid` или открыть онлайн на [structurizr.com/dsl](https://structurizr.com/dsl).
+| Контейнер | Где работает | Роль |
+|---|---|---|
+| Hermes AIAgent (`hermes_agent`) | Рабочая станция инженера | Готовый ReAct-раннер: диалог, инструменты, skills, сессии, субагенты |
+| Migration Gate Plugin (`gate_plugin`) | В процессе Hermes | Наш код: блокирующий GATE, проверка допусков, защитные хуки, телеметрия |
+| eai-migration-agent Distribution (`skills_distribution`) | Git-хостинг команды | Источник истины: `SOUL.md`, `config.yaml`, skills 14 фаз, версия `gate_plugin` |
+| Central Gateway (`gateway`) | On-prem, CPU-пул | Манифест версий, учёт внедрения, статистика skills, запрос на rollback |
+| Сервис LLM (`hermes_llm`) | On-prem, GPU-пул | OpenAI-compatible `/v1`, доступ по личному ключу, алиас модели со stable и canary |
+
+«Тяжёлые» шаги (конвертация, кросс-платформенные тесты) выполняют существующие ClearML и GitLab CI.
 
 **Отличия от MVP:**
 
 | Аспект | MVP (Qwen Code) | Production (Hermes) |
 |--------|-----------------|---------------------|
-| Раннер | Qwen Code CLI, локально | Hermes, гибридный Gateway (Local + Central) |
-| Накопление опыта | нет | Skills + Memory + Learning Loop, шаринг между инженерами |
-| Контекст | прямое чтение файлов | + семантический поиск по Vector Index |
-| LLM | локальная LLM инженера | выделенный self-hosted LLM-сервис (кластер за LB) |
-| Наблюдаемость | нет | Prometheus/Grafana/Loki/Tempo + Alertmanager |
-| CI/CD | ручной запуск | авто-триггер на новый чекпоинт/архитектуру/датасет |
-| Безопасность | ключ в конфиге | OIDC SSO, Vault, RBAC, шифрование memory/sessions |
+| Раннер | Qwen Code CLI, локально | Hermes AIAgent, локально; профиль раздаётся централизованно |
+| Протокол | чтение phase-файлов библиотеки | project-skills с поэтапной подгрузкой (progressive disclosure) |
+| Накопление опыта | нет | находка → `SKILL.md` → PR с двойным approve → релиз через Gateway |
+| GATE и допуски | дисциплина на уровне промпта | код `gate_plugin`: блокирующий GATE, Tolerance Judge |
+| LLM | локальная LLM инженера | общий self-hosted сервис, резервный инстанс через Fallback Providers |
+| Наблюдаемость | нет | Prometheus, Grafana, Loki, Tempo, Alertmanager |
+| Безопасность | ключ в конфиге | личные ключи, OIDC, Vault, RBAC, Command Policy, Context Guard |
+
+Векторной базы нет ни в одном из вариантов (ADR-002).
 
 ---
 
 ## C3. Component Diagram — «внутри AI Service»
 
-«AI Service» = **Local Gateway (Hermes runtime) + Self-hosted LLM**. Показаны реальные
-внутренние части.
+### Hermes AIAgent — встроенные компоненты (view `Prod_C3_Component_HermesAgent`)
 
-> Диаграмма ведётся в Structurizr DSL: [`../workspace.dsl`](../workspace.dsl), view `Prod_C3_Component_LocalGateway`.
-> Отрендерить: `structurizr export -workspace workspace.dsl -format mermaid` или открыть онлайн на [structurizr.com/dsl](https://structurizr.com/dsl).
+- **Agent Loop** — универсальный ReAct-цикл; о фазах и GATE ничего не знает.
+- **Skills** — `skills_list()` → `skill_view(name)`: в контекст попадает только skill текущей фазы.
+- **Built-in Memory** — короткие заметки `MEMORY.md` и `USER.md`, только локально, без числовых оценок уверенности.
+- **delegate_task** — субагент с изолированным контекстом (экспорт, тесты, сравнение), возвращает строгий JSON.
+- **Инструмент терминала** — команды с подтверждением опасных.
+- **Fallback Providers** — переключение на резервный инстанс при 429, 5xx, 401, 403; своего LLM-роутера в агенте нет.
 
-**Три источника контекста (важно не смешивать):**
+### Migration Gate Plugin — наш код (view `Prod_C3_Component_GatePlugin`)
 
-- **Protocol Reader → процесс.** Носитель неизменного протокола: навигатор `AGENTS.md`, текущая
-  фаза, контракты из METADATA пакета. Детерминирован, версионируется вместе с библиотекой
-  `migration`, одинаков для всех. Это **не** skill — у фазы нет confidence/usage.
-- **Skills Manager + Learning Loop → накопленный опыт (know-how).** Skills применяются
-  автоматически при `confidence ≥ threshold`, иначе идут через GATE. У skill есть привязка к
-  фазе (тег `phase`), поэтому на текущей фазе подтягиваются только релевантные ей skills.
-- **Memory Manager + Vector Index → семантический поиск** по personal/project/team memory, в
-  отличие от MVP, где контекст собирался прямым чтением файлов.
+- **`migration_gate`** — GATE, который проходит только с явным ответом инженера.
+- **Tolerance Judge** — сравнение diff с допуском в коде, а не в LLM.
+- **Command Policy** (`pre_tool_call`), **Context Guard** (`transform_*`), **API Check** (`pre_verify`),
+  **Token Budget**, **Telemetry Exporter** — см. ADR-004 и view `Prod_Guarded_Tool_Call`.
+- **State Writer** — пишет `deploy/state/<model>.md` при подтверждении GATE.
 
-**Что появилось относительно MVP:**
+### Central Gateway (view `Prod_C3_Component_Gateway`)
 
-- **Skills Manager / Learning Loop / Memory Manager + Vector Index** — накопление, поиск и
-  переиспользование опыта (в MVP их не было).
-- **LLM Router** — маршрутизация на основной self-hosted LLM с fallback на резервный
-  self-hosted инстанс, ретраи и лимиты (в MVP клиент бил в одну
-  локальную LLM напрямую).
-- **Telemetry Agent + Sync Client** — наблюдаемость и командный шаринг знаний.
+Release Manifest Service, Adoption Tracker, Skill Analytics Aggregator, Rollback Trigger (ADR-003). Состояния
+«активная версия» Gateway не хранит: содержимое определяет git.
+
+### Откуда агент берёт контекст
+
+1. **Протокол** — skill текущей фазы; версионируется вместе с дистрибуцией, одинаков для всех.
+2. **Контракты API** — METADATA пакета `migration`, детерминированно.
+3. **Код и состояние миграции** — чтение репозитория модели и `deploy/state/<model>.md` через инструменты.
+4. **Опыт команды** — те же skills: проверенные находки попадают в них через PR.
+
+### Контроль переходов между фазами
+
+Hermes — ReAct-цикл, а не граф состояний, поэтому порядок задаёт код плагина, а не только текст `SKILL.md`:
+
+- `confirm_gate` принимает только **следующий по порядку** GATE: запрос на другой GATE блокирует хук `pre_tool_call`;
+- GATE засчитывается только при записанном ответе человека; автоподтверждение (`--yolo`,
+  `approvals.mode: off`) не проходит;
+- источник истины — журнал плагина вне репозитория. Таблица GATE в `deploy/state/<model>.md` восстанавливается из
+  него, `git push` с расхождением блокируется.
+
+Граница гарантии: в коде проверяется порядок **GATE**. Контрольные точки без GATE и запрет начинать работу
+следующей фазы до подтверждения текущей заданы инструкциями skill и `SOUL.md`; такая работа не засчитывается, пока
+инженер не подтвердит пропущенный GATE. Реализация — репозиторий `eai-migration-agent`, `gate_tool.py` и
+`ledger.py` (инструмент там называется `phase_gate`), тест `test_gates_in_order`.
 
 ---
 
 ## C4. Deployment Diagram
 
-Как контейнеры размещаются на инфраструктуре в production.
-
-> Диаграмма ведётся в Structurizr DSL: [`../workspace.dsl`](../workspace.dsl), view `Prod_C4_Deployment`.
-> Отрендерить: `structurizr export -workspace workspace.dsl -format mermaid` или открыть онлайн на [structurizr.com/dsl](https://structurizr.com/dsl).
+View `Prod_C4_Deployment` и `Prod_C4_Deployment_Staging`; требования к площадке — [`infra/`](../../../infra/README.md).
+Учебный сценарий 10 000 RPS в эту архитектуру не входит: [Hometask 8](../../hometasks/08/high-load.md).
 
 ---
 
-## Sequence Diagram 1 — «Инженер запрашивает рекомендацию» (с накопленным опытом)
+## Sequence Diagram 1 — «Инженер запрашивает рекомендацию»
 
-Тот же доменный сценарий, что в MVP (фазы 2–3 протокола), но production-путь: сначала проверяем
-накопленные skills/memory, применяем известное решение автоматически (при высокой уверенности),
-неизвестное — через GATE. Всё логируется в наблюдаемость.
+Тот же доменный сценарий, что в MVP (фазы 2–3 протокола). Решение всегда принимает инженер: автоматического
+применения skills нет.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Eng as DS-инженер
-    participant Loop as Agent Loop (Local GW)
-    participant Skill as Skills Manager
-    participant Mem as Memory Manager
-    participant VDB as Vector Index
-    participant Prompt as Prompt Assembler
-    participant Router as LLM Router
-    participant LLM as Self-hosted LLM
-    participant Tools as Tool Executor
+    participant Agent as Hermes AIAgent
+    participant Skills as Skills (локальный профиль)
+    participant Plugin as gate_plugin
+    participant LLM as Сервис LLM
     participant Repo as Репозиторий модели
-    participant Learn as Learning Loop
     participant Obs as Observability
 
-    Eng->>Loop: «Как разрезать модель / переписать эту операцию?»
-    Loop->>Skill: Есть готовый skill под операцию?
-    Skill->>Mem: Запрос релевантного опыта
-    Mem->>VDB: Семантический поиск (skills/memory)
-    VDB-->>Mem: Похожие кейсы + confidence
-    Mem-->>Skill: Контекст (best practices, warnings)
-
-    alt Skill найден, confidence ≥ threshold
-        Skill-->>Loop: Известное решение (авто-применение)
-        Loop->>Tools: Применить skill в deploy/
-        Tools->>Repo: write + git commit (migrate-<model>)
-        Loop-->>Eng: Применено известное решение (📊 из N успешных кейсов)
-    else Skill не найден / низкая уверенность → GATE
-        Loop->>Tools: Прочитать релевантный код
-        Tools->>Repo: read (модель, MIGRATION_STATE.md)
-        Repo-->>Tools: Исходники + состояние
-        Tools-->>Loop: Контекст репозитория
-        Loop->>Prompt: Собрать промпт (контекст + найденный опыт)
-        Prompt->>Router: Готовый промпт
-        Router->>LLM: POST /v1/chat/completions (основной инстанс)
-        opt Основной недоступен → fallback на резерв
-            Router->>LLM: POST /v1/chat/completions (резервный self-hosted инстанс)
-            Router->>Obs: 🔔 Алерт: работа на резерве (деградация)
-            Router-->>Loop: Флаг деградации
-            Loop-->>Eng: ⚠️ Warning: ответ получен с резервного инстанса
-        end
-        LLM-->>Router: Рекомендация + вопросы
-        Router-->>Loop: Ответ
-        Loop-->>Eng: Предложение + вопросы (🚦 GATE)
-        Eng->>Loop: Согласовано ✅
-        Loop->>Tools: Применить изменения
-        Tools->>Repo: write + git commit
-        Loop->>Learn: Зафиксировать результат (новый/обновлённый skill)
+    Eng->>Agent: «Как разрезать модель / переписать эту операцию?»
+    Agent->>Plugin: migration_gate(status)
+    Plugin-->>Agent: Статусы GATE, следующий GATE
+    Agent->>Skills: skill_view(текущая фаза)
+    Skills-->>Agent: Инструкции фазы и опыт команды
+    Agent->>Plugin: Чтение кода: pre_tool_call (Command Policy)
+    Plugin-->>Agent: Разрешено
+    Agent->>Repo: read (модель, deploy/state/<model>.md)
+    Repo-->>Agent: Исходники и состояние
+    Agent->>Plugin: Результат инструмента (Context Guard)
+    Plugin-->>Agent: Без секретов, недоверенный контент размечен
+    Agent->>LLM: POST /v1/chat/completions (алиас модели, личный ключ)
+    opt 429, 5xx, 401 или 403
+        Agent->>LLM: Повтор на резервный инстанс (Fallback Providers)
     end
-
-    Loop->>Obs: Метрики/трейс (латентность LLM, tokens, GATE-исход)
-    Loop-->>Eng: Готово, перехожу к следующей фазе
+    LLM-->>Agent: Рекомендация и вопросы
+    Agent-->>Eng: Предложение и вопросы
+    Eng->>Agent: Выбранный вариант
+    Agent->>Repo: Правки в deploy/ (каждый вызов проходит Command Policy)
+    Agent->>Plugin: Завершение хода: pre_verify (API Check)
+    Plugin-->>Agent: Вызовы migration есть в контрактах
+    Agent->>Plugin: migration_gate(confirm_gate)
+    Plugin->>Eng: 🚦 GATE: подтвердить результат фазы?
+    alt Подтверждено
+        Eng-->>Plugin: Да
+        Plugin->>Repo: GATE ✅ в deploy/state/<model>.md
+        Plugin-->>Agent: Следующий GATE
+        Agent->>Repo: git commit (migrate-<model>)
+    else Отклонено
+        Eng-->>Plugin: Нет
+        Plugin-->>Agent: GATE не пройден, остаёмся в фазе
+    end
+    Plugin->>Obs: Метрики и трейс (без тел промптов и кода)
 ```
 
 ---
 
-## Sequence Diagram 2 — Learning Loop и фоновая синхронизация
+## Sequence Diagram 2 — от находки инженера до команды
 
-Как успешный опыт закрепляется и становится доступен команде — без утечки кода проектов.
+Опыт распространяется через ревью и релиз, а не фоновой синхронизацией. Подробнее — view `Prod_Skill_Sharing`,
+`Prod_Memory_Handling`, `Prod_Profile_Delivery`, `Prod_Release_Rollback_Flow`.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Loop as Agent Loop (Local GW)
-    participant Learn as Learning Loop
-    participant SkillL as Local Skills
-    participant SyncC as Sync Client
-    participant SyncE as Sync Engine (Central)
-    participant Shared as Shared Skills
-    participant Analytics as Analytics store
-    participant Obs as Observability
+    actor Eng as Инженер
+    participant Git as skills_distribution (git)
+    actor Rev as Skills Owner и MLOps Reviewer
+    participant CI as GitLab CI и Eval Harness
+    participant GW as Central Gateway
+    participant Agent as Hermes AIAgent (у команды)
+    actor Ops as DevOps
 
-    Loop->>Learn: Результат миграции + feedback инженера
-    alt Успех (accuracy_loss в норме)
-        Learn->>SkillL: confidence += 0.05, usage_count += 1
-        Learn->>SkillL: Обновить typical_accuracy_loss (EMA)
-        opt usage ≥ 10 и confidence ≥ 0.95
-            Learn->>SkillL: mark_as_best_practice
-            Learn->>SyncC: Пометить skill к push
-        end
-    else Неудача
-        Learn->>SkillL: confidence -= 0.1, failure_count += 1
-        Learn->>SkillL: Добавить WARNING в память
-        opt failure_count ≥ 3
-            Learn->>SkillL: trigger_skill_review
-        end
+    Eng->>Git: PR: находка, вручную оформленная как SKILL.md
+    Git->>CI: Обязательный eval-прогон
+    CI-->>Git: Метрики не ниже порога
+    Rev->>Git: Двойной approve, merge
+    Git->>CI: Сборка, staging, E2E, git-тег
+    CI->>GW: Манифест версии (сначала канал pilot)
+    Agent->>GW: hermes profile update: GET /distribution/latest
+    GW-->>Agent: Манифест: skills и версии пакетов
+    Agent->>GW: Обезличенный чекин версии и счётчики успехов по skills
+    Note right of Agent: Код, диалоги, memory и артефакты не отправляются
+
+    opt «Отравленный» skill
+        Rev->>GW: Skills Owner: rollback(version), запись в аудит
+        GW->>Ops: Уведомление
+        Ops->>Git: git revert и новый тег
+        Git->>CI: Обычный релиз
     end
-
-    Note over SyncC,SyncE: Фоновая синхронизация (каждые 5 мин)
-    SyncC->>SyncE: Push: skills (conf ≥ 0.8, usage ≥ 3) + обезличенная статистика
-    Note right of SyncC: ❌ Код, диалоги, артефакты — НЕ отправляются
-    SyncE->>Shared: Merge + conflict resolution
-    SyncE->>Analytics: Записать success rate / accuracy
-    SyncE-->>SyncC: Pull: обновлённые team best practices
-    SyncC->>SkillL: Обновить локальный кэш skills
-    SyncE->>Obs: Метрики синхронизации (lag, конфликты)
 ```
 
 ---
 
-## Наблюдаемость, алертинг и SLO (production-зрелость)
+## Наблюдаемость, алертинг и SLO
 
-**Метрики (Prometheus):**
+Метрики, дашборд, алерты и порядок утверждения порогов описаны в
+[ADR-004](../../decisions/adr-004-quality-assurance-security-observability.md), раздел 3; метрики canary — в
+[Hometask 7](../../hometasks/07/iac-cicd-canary.md), раздел 4.2. Источники: `gate_telemetry`, Central Gateway,
+LLM-сервис и GPU-узлы.
 
-| Домен | Примеры метрик |
-|-------|----------------|
-| LLM | латентность `/v1/chat/completions` (p50/p95/p99), tokens in/out, ошибки/таймауты, доля запросов на резервном инстансе (fallback rate) |
-| Агент | длительность миграции, доля авто-применённых skills, доля GATE-отклонений, ошибки tools |
-| Качество | распределение `accuracy_loss`, доля миграций в пределах threshold, speedup |
-| Skills | usage/success rate, число best practices, skills с падающей confidence |
-| Sync | lag синхронизации, число конфликтов, размер очереди offline |
-| Инфра | health Local/Central Gateway, GPU-утилизация инференс-кластера |
-
-**Логи (Loki) и трейсы (Tempo):** структурированные логи агентного цикла и распределённый
-трейс `запрос инженера → skill lookup → LLM → tools → commit` для разбора инцидентов.
-
-**Алертинг (Alertmanager, примеры правил):**
-
-| Алерт | Условие | Реакция |
-|-------|---------|---------|
-| LLM основной недоступен | error rate `/v1` > 5% за 5 мин | авто-fallback на резерв + on-call |
-| Работа на резервном LLM | роутер использует резервный инстанс | on-call (деградация) + warning инженеру в CLI |
-| Деградация качества | медиана `accuracy_loss` растёт неделя-к-неделе | ревью skills |
-| «Отравленный» skill | success_rate skill < 0.7 при usage > 5 | заморозить skill, review |
-| Sync-лаг | lag > 30 мин | проверить Central Gateway |
-| Всплеск GATE-отклонений | доля отклонений > базовой на X% | инженерам не доверяют предложения — разбор |
-
-**SLO (пример):** доступность LLM-сервиса 99.5%; p95 латентности рекомендации < N сек; доля
-миграций в пределах accuracy-threshold ≥ 95%.
+Числовые SLO по задержке пока не зафиксированы: по ADR-004 их задают по данным пилота. Инварианты (нет утечки
+секретов, нет обхода GATE) действуют сразу и блокируют релиз.
 
 ---
 
-## Безопасность (production-зрелость)
+## Безопасность
 
-- **AuthN:** SSO через OIDC (IdP); сервис-токены Local↔Central из Vault.
-- **AuthZ / RBAC:** роли `engineer` (свои сессии, применение skills), `lead` (ревью/промоут
-  skills, отчёты), `admin` (управление Central Gateway). Промоут skill в team-scope — только
-  `lead`.
-- **Транспорт:** mTLS между Local Gateway и LLM-сервисом / Central Gateway.
-- **Секреты:** ключи и токены — в Vault; локально `credentials.enc` (шифрование на диске).
-- **Приватность (инвариант):** код проектов, диалоги, артефакты и личные заметки **не покидают
-  машину инженера**; в центр уходят только обезличенные skills и статистика.
-- **Аудит:** промоуты skills, изменения RBAC и обращения к секретам логируются.
+- **Доступ к LLM** — личный ключ с атрибутами роли и команды; отзывается при уходе инженера (ADR-005).
+- **Central Gateway API** — аутентификация через IdP (OIDC); `rollback` доступен только роли Skills Owner и пишется в аудит.
+- **Разделение ролей** (ADR-003):
+
+  | Роль | Что может |
+  |---|---|
+  | DS- / MLOps-инженер | Вести миграцию, подтверждать GATE, открывать PR со skill, обновлять профиль |
+  | Skills Owner | Ревью каждого PR, решение о `rollback`, эталонный набор и пороги |
+  | MLOps Reviewer | Ревью каждого PR наравне со Skills Owner |
+  | DevOps | Инфраструктура Gateway и CI, техническое выполнение отката |
+  | Тимлид | Дашборды и алерты |
+
+- **Секреты** — в Vault; личный ключ хранится в локальном профиле и в дистрибуцию не попадает.
+- **Действия агента** — ограничены Command Policy, изолированным окружением терминала и GATE (ADR-004).
+- **Приватность** — код, диалоги, memory и артефакты не отправляются в Central Gateway. Промпты уходят только в
+  self-hosted LLM внутри периметра.
 
 ---
 
 ## API Spec
 
-См. отдельный файл [`openapi.yaml`](openapi.yaml). Он описывает реальные сетевые контракты:
+См. [`openapi.yaml`](openapi.yaml). Сетевые контракты:
 
-1. **LLM transport** (`/v1/chat/completions`) — фактический OpenAI-compatible вызов
-   Local Gateway → self-hosted LLM (единственный внешний вызов агента к модели, унаследован из
-   MVP).
-2. **Ops** (`/healthz`, `/readyz`, `/metrics`) — эндпоинты наблюдаемости и проб Gateway.
-3. **Sync** (`/sync/*`) — синхронизация Local ↔ Central Gateway (обезличенно).
+1. **LLM** (`/v1/chat/completions`) — OpenAI-compatible вызов Hermes → self-hosted LLM.
+2. **Distribution** (`/distribution/*`) — Hermes → Central Gateway: манифест, чекин версии, статистика skills;
+   Skills Owner → Central Gateway: запрос на rollback.
+3. **Ops** (`/healthz`, `/readyz`, `/metrics`) — пробы и метрики Central Gateway.
 
-Доменная логика (подбор skill, поиск по накопленному опыту, сбор контекста, промптинг, оценка
-точности) — это **внутренние tools агентного цикла**, а не сетевые HTTP-эндпоинты. Отдельного
-доменного API (вида `get_recommendation`) в системе нет — как и в MVP, наружу от агента идёт
-только вызов LLM; в production добавляются ops- и sync-контуры.
+ADR-003 фиксирует пути манифеста (`GET /distribution/latest`, `GET /distribution/{version}/manifest.json`).
+Для чекина, статистики и rollback ADR-003 задаёт только операции и состав данных, поэтому их пути в спецификации — проектные.
+
+Доменная логика (skills, GATE, допуски) — внутренние инструменты процесса Hermes, HTTP-эндпоинтов у неё нет.

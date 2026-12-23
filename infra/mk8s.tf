@@ -1,5 +1,5 @@
 # Managed Service for Kubernetes (Yandex Cloud) — иллюстрация требований к площадке инференса.
-# Целевая площадка on-prem: namespace или сервер от платформенной команды (ADR-001, ADR-007).
+# Целевая площадка on-prem: namespace или сервер от платформенной команды (ADR-001).
 #
 # Пулы: CPU — Central Gateway, headless-инстансы Hermes для evals, staging;
 # GPU (taint) — self-hosted LLM-сервис: основная зона держит stable и canary,

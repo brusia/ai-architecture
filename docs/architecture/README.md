@@ -15,14 +15,14 @@ C4-модель системы описана в [`workspace.dsl`](workspace.dsl
 
 ## Локальный просмотр и отладка
 
-Нужен только Docker. Запусти:
+Нужен только Docker. Запусти из корня репозитория:
 
 ```bash
-./docs/architecture/serve.sh
+bash utils/serve.sh
 ```
 
 Открой <http://localhost:8080>. Правь `workspace.dsl` — сайт перерисуется автоматически (live-reload).
-Выход — `Ctrl+C`. Порт можно поменять: `PORT=9000 ./docs/architecture/serve.sh`.
+Выход — `Ctrl+C`. Порт можно поменять: `PORT=9000 bash utils/serve.sh`.
 
 > **Важно:** сайт нужно смотреть только через сервер (`serve.sh` или GitHub Pages).
 > Открывать файлы из `build/site` напрямую в браузере (`file://` или файловым листингом) нельзя —

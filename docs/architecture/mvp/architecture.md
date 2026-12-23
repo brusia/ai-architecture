@@ -3,7 +3,7 @@
 Текущая (as-is) архитектура: агентный copilot для интеграции библиотеки `migration` в
 репозитории DS-команд. Раннером выступает **CLI-агент Qwen Code**, всё работает локально у
 инженера; контекст собирается прямым чтением файлов (без RAG/Vector DB), состояние процесса —
-в `MIGRATION_STATE.md`, история — в git.
+в `deploy/state/<model>.md` (по файлу на модель), история — в git.
 
 ## C2. Container Diagram
 
@@ -21,7 +21,7 @@
 | Backend | Агентный раннер Qwen Code (оркестрация цикла) — отдельного backend-сервиса нет |
 | AI Service | Qwen Code + Локальная LLM (см. C3) |
 | Vector DB | **нет** — контекст собирается чтением файлов, без RAG |
-| SQL DB | **нет** — состояние в `MIGRATION_STATE.md`, история в git |
+| SQL DB | **нет** — состояние в `deploy/state/<model>.md`, история в git |
 
 ---
 
@@ -62,7 +62,7 @@ sequenceDiagram
     Agent->>Guide: Загрузить текущую фазу + контракты (METADATA)
     Guide-->>Agent: Текст фазы, правила, схемы
     Agent->>Tools: Прочитать релевантный код модели
-    Tools->>Repo: read (модель, слои, MIGRATION_STATE.md)
+    Tools->>Repo: read (модель, слои, deploy/state/<model>.md)
     Repo-->>Tools: Исходники + текущее состояние
     Tools-->>Agent: Контекст репозитория
     Agent->>Prompt: Собрать промпт (фаза + кодстайл + контекст)
@@ -74,7 +74,7 @@ sequenceDiagram
         Eng->>Agent: Согласовано
         Agent->>Tools: Применить изменения в deploy/
         Tools->>Repo: write + git commit (migrate-<model>)
-        Agent->>Repo: Обновить MIGRATION_STATE.md (GATE ✅)
+        Agent->>Repo: Обновить deploy/state/<model>.md (GATE ✅)
         Agent-->>Eng: Готово, перехожу к следующей фазе
     else Инженер правит направление
         Eng->>Agent: Замечания / другой разрез
@@ -89,11 +89,7 @@ sequenceDiagram
 
 См. отдельный файл [`openapi.yaml`](openapi.yaml).
 
-**Важно про транспорт.** Реального сетевого эндпоинта `/get_recommendation` в системе нет:
-Qwen Code общается с «AI Service» (локальной LLM) по **OpenAI-compatible** протоколу —
-`POST /v1/chat/completions`. Поэтому спецификация описывает:
-
-1. **`/v1/chat/completions`** — фактический контракт «агент → LLM» (то, что реально есть).
-2. **`/get_recommendation`** — логический эндпоинт из задания как **обёртка домена** над
-   вызовом LLM (что было бы, если бы оркестрацию вынесли в отдельный сервис — целевой
-   Hermes-этап). Помечен как проектируемый.
+Спецификация описывает единственный сетевой контракт системы — `POST /v1/chat/completions`:
+Qwen Code общается с «AI Service» (локальной LLM) по **OpenAI-compatible** протоколу. Отдельного
+доменного эндпоинта для рекомендаций нет: сбор контекста, выбор фазы и промптинг агент выполняет
+локально.

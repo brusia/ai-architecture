@@ -1,80 +1,63 @@
 openapi: 3.0.3
 info:
-  title: AI Service API (Production) — интеграция библиотеки migration на Hermes
-  version: 1.0.0
+  title: Migration Copilot API (Production) — интеграция библиотеки migration на Hermes
+  version: 2.0.0
   description: |
-    Контракт взаимодействия с production-версией "AI Service" (Hermes, гибридная
-    топология: Local Gateway + Central Gateway + self-hosted LLM).
+    Сетевые контракты production-версии (Hermes AIAgent + Central Gateway +
+    self-hosted LLM), согласованы с workspace.dsl и ADR-003:
+      1. LLM — OpenAI-compatible вызов Hermes → self-hosted LLM.
+      2. Distribution — Central Gateway: манифест версий профиля, чекины
+         внедрения, статистика skills, запрос на rollback.
+      3. Ops — пробы и метрики Central Gateway.
 
-    Реальные сетевые контракты:
-      1. LLM transport — фактический OpenAI-compatible вызов Local Gateway →
-         self-hosted LLM (/v1/chat/completions). Унаследован из MVP.
-      2. Ops — эксплуатационные эндпоинты Gateway: /healthz, /readyz, /metrics.
-      3. Sync — синхронизация Local ↔ Central Gateway (/sync/*).
+    Подбор skill, GATE и проверка допусков — внутренние инструменты процесса
+    Hermes (gate_plugin), HTTP-эндпоинтов у них нет.
 
-    Доменной логики (подбор skill, поиск по опыту, сбор контекста, промптинг) в
-    виде сетевого API НЕТ: это внутренние tools агентного цикла, а не HTTP-
-    эндпоинты. Как и в MVP, единственный внешний вызов от агента к модели —
-    /v1/chat/completions; в production добавляются ops- и sync-контуры.
+    Инвариант приватности: код, диалоги, memory и артефакты в Central Gateway
+    не передаются — только версия профиля и обезличенные счётчики. Содержимое
+    skills меняется только через PR в git, загрузить его через Gateway нельзя.
 
-    Инвариант приватности: код проектов, диалоги и артефакты НЕ покидают машину
-    инженера. В центр (/sync/*) уходят только обезличенные skills и статистика.
+    Пути манифеста заданы в ADR-003. Пути /distribution/checkins,
+    /distribution/skill-stats и /distribution/rollback — проектные: ADR-003
+    определяет для них операцию и состав данных, но не URL.
 
 servers:
-  - url: https://{host}:{port}
-    description: Local Gateway (AI Service на машине инженера)
-    variables:
-      host:
-        default: localhost
-        description: Хост Local Gateway
-      port:
-        default: "8080"
-        description: Порт Local Gateway
-  - url: https://{llm_host}:{llm_port}/v1
-    description: Self-hosted LLM Service (OpenAI-compatible), on-prem
-    variables:
-      llm_host:
-        default: llm.team.internal
-        description: Хост инференс-кластера (за LB)
-      llm_port:
-        default: "443"
-        description: Порт OpenAI-compatible сервера
-  - url: https://{central_host}:{central_port}
-    description: Central Gateway (командный сервер синхронизации)
+  - url: https://{central_host}
+    description: Central Gateway (on-prem)
     variables:
       central_host:
         default: hermes-gateway.team.internal
         description: Хост Central Gateway
-      central_port:
-        default: "8080"
-        description: Порт Central Gateway
 
 tags:
   - name: llm
-    description: Фактический транспорт агент → self-hosted LLM (OpenAI-compatible)
-  - name: sync
-    description: Синхронизация Local ↔ Central Gateway (обезличенно)
+    description: Hermes → self-hosted LLM (OpenAI-compatible)
+  - name: distribution
+    description: Раздача профиля через Central Gateway (ADR-003)
   - name: ops
-    description: Эксплуатация — health, readiness, метрики
+    description: Эксплуатация Central Gateway — health, readiness, метрики
 
 paths:
-  # ---------------- LLM transport ----------------
+  # ---------------- LLM ----------------
   /v1/chat/completions:
+    servers:
+      - url: https://{llm_host}
+        description: Self-hosted LLM-сервис (за L7-роутером)
+        variables:
+          llm_host:
+            default: llm.team.internal
+            description: Хост LLM-сервиса
     post:
       tags: [llm]
       operationId: createChatCompletion
-      summary: Фактический вызов self-hosted LLM (OpenAI-compatible)
+      summary: Вызов self-hosted LLM (OpenAI-compatible)
       description: |
-        Так Local Gateway (LLM Router → LLM Client) реально обращается к
-        self-hosted LLM. Промпт собирается Prompt Assembler из skill, кодстайла
-        и найденного контекста. Ядро технологии — внутри периметра.
-      servers:
-        - url: https://{llm_host}:{llm_port}/v1
-          variables:
-            llm_host: { default: llm.team.internal }
-            llm_port: { default: "443" }
+        Hermes обращается к алиасу модели. Какая версия за ним стоит (stable или
+        canary), решает сервис и возвращает её в поле model ответа. При 429,
+        5xx, 401 и 403 Hermes переключается на резервный инстанс
+        (Fallback Providers).
       security:
-        - BearerAuth: []
+        - PersonalKey: []
       requestBody:
         required: true
         content:
@@ -88,25 +71,148 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ChatCompletionResponse'
+            text/event-stream:
+              schema:
+                type: string
+                description: Поток событий SSE при stream=true
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/ModelUnavailable' }
 
-  # ---------------- Ops ----------------
+  # ---------------- Distribution (Central Gateway) ----------------
+  /distribution/latest:
+    get:
+      tags: [distribution]
+      operationId: getLatestDistribution
+      summary: Манифест актуальной версии профиля
+      description: |
+        Вызывается командой `hermes profile update`. При раскатке кольцами
+        Gateway отдаёт версию канала, к которому относится инженер.
+      security:
+        - GatewayToken: []
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: ETag ранее полученного манифеста
+          schema: { type: string }
+      responses:
+        '200':
+          description: Манифест
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DistributionManifest'
+        '304':
+          description: Версия не изменилась
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /distribution/{version}/manifest.json:
+    get:
+      tags: [distribution]
+      operationId: getDistributionManifest
+      summary: Манифест конкретной версии
+      description: Генерируется CI на push git-тега; после публикации не меняется.
+      security:
+        - GatewayToken: []
+      parameters:
+        - name: version
+          in: path
+          required: true
+          schema: { type: string }
+          example: 1.8.0
+      responses:
+        '200':
+          description: Манифест
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DistributionManifest'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /distribution/checkins:
+    post:
+      tags: [distribution]
+      operationId: createCheckin
+      summary: Обезличенный чекин версии (Adoption Tracker)
+      description: Отправляется при каждом `hermes profile update`.
+      security:
+        - GatewayToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Checkin'
+      responses:
+        '204':
+          description: Принято
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /distribution/skill-stats:
+    post:
+      tags: [distribution]
+      operationId: reportSkillStats
+      summary: Обезличенные счётчики применения skills (Skill Analytics Aggregator)
+      description: |
+        Только числа по имени skill — без кода, diff и содержимого. По ним
+        Skills Owner решает, нужен ли rollback.
+      security:
+        - GatewayToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillStatsReport'
+      responses:
+        '204':
+          description: Принято
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /distribution/rollback:
+    post:
+      tags: [distribution]
+      operationId: requestRollback
+      summary: Запросить rollback версии (только Skills Owner)
+      description: |
+        Записывается в журнал аудита и уведомляет DevOps. Сам откат — git revert
+        и новый тег обычным релизом (вариант B1, ADR-003): активную версию
+        Gateway не хранит и не переключает.
+      security:
+        - GatewayToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RollbackRequest'
+      responses:
+        '202':
+          description: Запрос принят, DevOps уведомлён
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ---------------- Ops (Central Gateway) ----------------
   /healthz:
     get:
       tags: [ops]
       operationId: healthCheck
       summary: Liveness probe
-      description: Жив ли процесс Gateway. Без авторизации, для k8s/systemd.
       security: []
       responses:
         '200':
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Health' }
+          description: Процесс жив
         '503':
           description: Нездоров
 
@@ -115,9 +221,7 @@ paths:
       tags: [ops]
       operationId: readinessCheck
       summary: Readiness probe
-      description: |
-        Готов ли Gateway принимать трафик: доступность LLM-сервиса, Vector Index,
-        связь с Central Gateway (для Local).
+      description: Готов ли Gateway отдавать манифесты и принимать чекины.
       security: []
       responses:
         '200':
@@ -135,127 +239,34 @@ paths:
     get:
       tags: [ops]
       operationId: metrics
-      summary: Prometheus-метрики
-      description: |
-        Экспозиция метрик в формате Prometheus (латентность LLM, tokens, доля
-        авто-применённых skills, GATE-исходы, sync-lag и др.). Скрейпится
-        Prometheus; доступ ограничен сетью/токеном скрейпера.
+      summary: Prometheus-метрики Gateway
+      description: Доля команды на актуальной версии, успешность применения skills.
       security:
-        - BearerAuth: []
+        - GatewayToken: []
       responses:
         '200':
-          description: Метрики в text/plain (exposition format)
+          description: Метрики в формате Prometheus
           content:
             text/plain:
               schema:
                 type: string
-
-  # ---------------- Sync (Local ↔ Central) ----------------
-  /sync/skills:
-    post:
-      tags: [sync]
-      operationId: pushSkills
-      summary: Push обезличенных skills в Central Gateway
-      description: |
-        Local Gateway отправляет успешные skills (confidence ≥ 0.8, usage ≥ 3) и
-        обезличенную статистику. НЕ передаются: код проектов, диалоги, артефакты,
-        личные заметки. На стороне Central — merge и conflict resolution.
-      servers:
-        - url: https://{central_host}:{central_port}
-          variables:
-            central_host: { default: hermes-gateway.team.internal }
-            central_port: { default: "8080" }
-      security:
-        - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SkillSyncPushRequest'
-      responses:
-        '200':
-          description: Результат применения (accepted / conflicts)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SkillSyncPushResponse'
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409':
-          description: Конфликт версий skill
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/Error' }
-
-    get:
-      tags: [sync]
-      operationId: pullSkills
-      summary: Pull team best practices из Central Gateway
-      description: |
-        Local Gateway забирает обновлённые skills других инженеров (team best
-        practices). Поддерживает инкрементальный pull по since.
-      servers:
-        - url: https://{central_host}:{central_port}
-          variables:
-            central_host: { default: hermes-gateway.team.internal }
-            central_port: { default: "8080" }
-      security:
-        - BearerAuth: []
-      parameters:
-        - name: since
-          in: query
-          description: ISO-8601 отметка последней синхронизации (инкрементальный pull)
-          required: false
-          schema:
-            type: string
-            format: date-time
-        - name: min_confidence
-          in: query
-          required: false
-          schema:
-            type: number
-            minimum: 0
-            maximum: 1
-            default: 0.8
-      responses:
-        '200':
-          description: Обновлённые skills
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SkillSyncPullResponse'
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-
-  /sync/status:
-    get:
-      tags: [sync]
-      operationId: syncStatus
-      summary: Статус синхронизации
-      description: Последняя синхронизация, размер очереди offline, число конфликтов.
-      security:
-        - BearerAuth: []
-      responses:
-        '200':
-          description: Статус
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SyncStatus'
         '401': { $ref: '#/components/responses/Unauthorized' }
 
 components:
   securitySchemes:
-    BearerAuth:
+    PersonalKey:
+      type: http
+      scheme: bearer
+      description: |
+        Личный ключ инженера к LLM-сервису с атрибутами роли и команды (ADR-005).
+        По нему ведётся учёт и ограничивается нагрузка.
+    GatewayToken:
       type: http
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Production: JWT из IdP (OIDC SSO) либо сервис-токен из Vault.
-        RBAC-роли: engineer (свои сессии, применение skills), lead (ревью и
-        промоут skills, отчёты), admin (управление Central Gateway).
-        Промоут skill в team-scope через /sync/skills доступен только lead/admin.
+        Токен IdP (OIDC) или сервисный токен. RBAC: rollback доступен только роли
+        Skills Owner.
 
   responses:
     BadRequest:
@@ -264,17 +275,22 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Unauthorized:
-      description: Неверный или отсутствующий токен
+      description: Неверный, отозванный или отсутствующий ключ либо токен
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Forbidden:
-      description: Недостаточно прав (RBAC)
+      description: Недостаточно прав
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Версия не найдена
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     RateLimited:
-      description: Превышен лимит запросов
+      description: Превышен лимит по ключу
       headers:
         Retry-After:
           schema: { type: integer }
@@ -283,7 +299,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     ModelUnavailable:
-      description: LLM недоступна (сервер не поднят / перегружен / fallback исчерпан)
+      description: LLM недоступна или перегружена
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -296,16 +312,21 @@ components:
       properties:
         model:
           type: string
-          example: qwen2.5-coder-32b-instruct
+          description: Алиас модели, а не конкретная версия весов
+          example: eai-agent
         messages:
           type: array
           items:
             $ref: '#/components/schemas/ChatMessage'
+        tools:
+          type: array
+          description: Описания инструментов в формате OpenAI
+          items:
+            type: object
         temperature:
           type: number
           minimum: 0
           maximum: 2
-          default: 0.2
         max_tokens:
           type: integer
           minimum: 1
@@ -316,13 +337,22 @@ components:
 
     ChatMessage:
       type: object
-      required: [role, content]
+      required: [role]
       properties:
         role:
           type: string
           enum: [system, user, assistant, tool]
         content:
           type: string
+          nullable: true
+        tool_calls:
+          type: array
+          description: Вызовы инструментов в ответе модели
+          items:
+            type: object
+        tool_call_id:
+          type: string
+          description: Для role=tool — вызов, на который отвечает сообщение
 
     ChatCompletionResponse:
       type: object
@@ -331,7 +361,9 @@ components:
         object:
           type: string
           example: chat.completion
-        model: { type: string }
+        model:
+          type: string
+          description: Конкретная версия модели (stable или canary), используется в телеметрии
         choices:
           type: array
           items:
@@ -353,138 +385,93 @@ components:
         completion_tokens: { type: integer }
         total_tokens: { type: integer }
 
-    # ---------- Sync ----------
-    SkillSyncPushRequest:
+    # ---------- Distribution ----------
+    DistributionManifest:
       type: object
-      required: [skills]
+      required: [version, git_tag, skills]
       properties:
-        engineer_id:
+        version:
           type: string
-          description: Обезличенный идентификатор инженера
+          example: 1.8.0
+        git_tag:
+          type: string
+          example: v1.8.0
         skills:
           type: array
           items:
-            $ref: '#/components/schemas/SkillMetadata'
-        statistics:
+            $ref: '#/components/schemas/ManifestSkill'
+        packages:
           type: object
-          description: Обезличенная статистика миграций (без кода и диалогов)
-          properties:
-            migrations_success:
-              type: integer
-            migrations_failed:
-              type: integer
-            avg_accuracy_loss:
-              type: number
-
-    SkillSyncPushResponse:
-      type: object
-      properties:
-        accepted:
-          type: array
-          items:
+          description: Закреплённые версии пакетов из registry (gate_plugin, Hermes runtime)
+          additionalProperties:
             type: string
-        conflicts:
-          type: array
-          items:
-            $ref: '#/components/schemas/SkillConflict'
-
-    SkillSyncPullResponse:
-      type: object
-      properties:
-        skills:
-          type: array
-          items:
-            $ref: '#/components/schemas/SkillMetadata'
-        server_time:
+        changelog:
           type: string
-          format: date-time
 
-    SkillConflict:
+    ManifestSkill:
       type: object
-      properties:
-        name: { type: string }
-        local_version: { type: string }
-        central_version: { type: string }
-        resolution:
-          type: string
-          enum: [central_wins, local_wins, needs_review]
-
-    SkillMetadata:
-      type: object
-      required: [name, version, confidence]
+      required: [name, hash]
       properties:
         name:
           type: string
-          example: conv2d_int8_quantization
-        version:
-          type: string
-          example: "2.1"
-        tags:
-          type: array
-          items:
-            type: string
-        phase:
-          type: string
-          description: |
-            Фаза протокола (из AGENTS.md/навигатора), к которой релевантен skill.
-            Связывает накопленный опыт с процессом, не смешивая слои: на текущей
-            фазе Skills Manager подтягивает только skills с этим тегом.
           example: phase-02-map-split
-        confidence:
-          type: number
-          minimum: 0
-          maximum: 1
-        usage_count:
+        hash:
+          type: string
+          description: Хэш содержимого skill
+        phase:
           type: integer
-        success_rate:
-          type: number
           minimum: 0
-          maximum: 1
-        target_platforms:
-          type: array
-          items:
-            type: string
-        marked_as_best_practice:
-          type: boolean
+          maximum: 13
+          description: Фаза протокола, к которой относится skill
 
-    SyncStatus:
+    Checkin:
       type: object
+      required: [profile_hash, skills_distribution_version, timestamp]
+      additionalProperties: false
       properties:
-        last_sync:
+        profile_hash:
+          type: string
+          description: Обезличенный идентификатор профиля
+        skills_distribution_version:
+          type: string
+          example: 1.8.0
+        timestamp:
           type: string
           format: date-time
-        pending_updates:
-          type: integer
-        offline_queue_size:
-          type: integer
-        conflicts:
-          type: integer
 
-    # ---------- Ops ----------
-    Health:
+    SkillStatsReport:
       type: object
+      required: [skills]
+      additionalProperties: false
       properties:
-        status:
-          type: string
-          enum: [ok]
+        skills:
+          type: array
+          items:
+            type: object
+            required: [skill_name, success_count, failure_count]
+            additionalProperties: false
+            properties:
+              skill_name: { type: string }
+              success_count: { type: integer, minimum: 0 }
+              failure_count: { type: integer, minimum: 0 }
+
+    RollbackRequest:
+      type: object
+      required: [version]
+      additionalProperties: false
+      properties:
         version:
           type: string
+          description: Версия, которую нужно откатить
+          example: 1.8.0
 
+    # ---------- Ops ----------
     Readiness:
       type: object
       properties:
         status:
           type: string
           enum: [ready, not_ready]
-        checks:
-          type: object
-          additionalProperties:
-            type: string
-            enum: [up, down]
-          example:
-            llm: up
-            vector_index: up
-            central_gateway: up
 
     Error:
       type: object
@@ -499,4 +486,4 @@ components:
               type: string
             trace_id:
               type: string
-              description: ID трейса для разбора инцидента в наблюдаемости
+              description: ID трейса для разбора инцидента

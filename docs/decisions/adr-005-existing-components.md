@@ -20,7 +20,10 @@ RBAC, git-доступ по SSH и PAT). Данные не покидают ко
 **Наблюдаемость.** Стек метрик, логов, трейсов и алертов (Prometheus, Grafana, Loki, Tempo, Alertmanager)
 описан системой `obs`. Доля команды на актуальной версии банка skills считается в `gateway.gw_adoption`,
 успех и неудача применения skills в `gateway.gw_analytics`. Прогресс миграции записывает
-`gate_plugin.gate_state` в `MIGRATION_STATE.md`.
+`gate_plugin.gate_state` в `deploy/state/<model>.md` (по файлу на модель, шаблон `STATE_TEMPLATE.md` библиотеки).
+
+Реализация и проверка хуков на закреплённой версии Hermes — репозиторий `eai-migration-agent`,
+`docs/architecture-divergences.md`.
 
 **Тестирование и релиз.** Сборку и конвертацию модели, а также кросс-платформенные тесты выполняет `ci`
 (пайплайн ClearML и GitLab CI). Сравнение исходной и портированной модели обеспечивает библиотека
@@ -55,7 +58,7 @@ merge: манифест версий в `gateway.gw_manifest`, git revert и н�
 
 У Hermes нет нативного Prometheus-endpoint, нет учёта стоимости для локальных моделей и нет возможности
 изменить исходящий запрос к модели хуками. Первые два пробела закрывает `gate_telemetry` (метрики и расчёт
-стоимости по токенам), последний принят как ограничение (см. ADR-005, раздел про Security Layer).
+стоимости по токенам), последний принят как ограничение (см. [ADR-004](adr-004-quality-assurance-security-observability.md), раздел «Security Layer»).
 
 ## Новые элементы
 

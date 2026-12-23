@@ -40,7 +40,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             }
 
             // Репозиторий модели: общий артефакт вне периметра агента
-            repo = softwareSystem "Репозиторий модели" "Рабочая копия портируемой модели: код, каталоги deploy/ и recipe/, файл прогресса MIGRATION_STATE.md. Каждая миграция ведётся в отдельной ветке migrate-<model>; агент читает и правит именно этот репозиторий" {
+            repo = softwareSystem "Репозиторий модели" "Рабочая копия портируемой модели: код, каталоги deploy/ и recipe/, файл прогресса deploy/state/<model>.md (по файлу на модель). Каждая миграция ведётся в отдельной ветке migrate-<model>; агент читает и правит именно этот репозиторий" {
                 tags "Repo"
             }
 
@@ -49,7 +49,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
                 tags "Library"
             }
 
-            // Eval Harness: сценарные тесты и тесты безопасности (ADR-005), запускаются в существующем CI
+            // Eval Harness: сценарные тесты и тесты безопасности (ADR-004), запускаются в существующем CI
             evals = softwareSystem "Eval Harness" "Эталонный набор репозиториев (golden set), сценарии миграции и набор атак для проверки безопасности. Считает метрики качества (Task Success, API Faithfulness, Step Relevance и др.) и блокирует merge в skills_distribution при падении ниже порога. Запускается задачами существующего CI (ADR-005)" {
                 tags "Repo"
             }
@@ -70,7 +70,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
                 mvp_prompt = component "Prompt Assembler" "Собирает системный промпт и промпт задачи из фазы, стиля кода и контекста репозитория" "сборщик промптов"
                 mvp_llmcli = component "LLM Client" "Отправляет запросы на self-hosted /v1/chat/completions, разбирает ответ" "клиент, совместимый с OpenAI"
                 mvp_tools  = component "Tool Executor" "Читает и правит файлы репозитория, запускает команды, делает коммиты по GATE" "инструменты: файлы, shell, git"
-                mvp_state  = component "State Manager" "Ведёт MIGRATION_STATE.md: текущая фаза, статусы GATE, что дальше" "файл состояния"
+                mvp_state  = component "State Manager" "Ведёт deploy/state/<model>.md по STATE_TEMPLATE.md библиотеки: текущая фаза, статусы GATE, что дальше" "файл состояния"
             }
 
             mvp_llm = container "Локальная LLM" "Генерирует анализ, рекомендации и код по промптам агента. Ядро технологии работает только локально" "self-hosted, совместима с OpenAI /v1" {
@@ -96,7 +96,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
         mvp.mvp_qwen -> repo "Анализирует и правит код, коммитит" "файловая система, git"
         mvp.mvp_qwen.mvp_guide -> miglib "Читает AGENTS.md, phase-XX и METADATA"
         mvp.mvp_qwen.mvp_tools -> repo "Чтение, запись, коммит"
-        mvp.mvp_qwen.mvp_state -> repo "Пишет MIGRATION_STATE.md"
+        mvp.mvp_qwen.mvp_state -> repo "Пишет deploy/state/<model>.md"
 
         // =====================================================================
         //  Production: спроектировано на Hermes Agent API.
@@ -117,14 +117,14 @@ workspace "Migration Copilot" "Агентный ассистент для инт
 
             // --- Наш код: единственное, чего в Hermes нет ---
             gate_plugin = container "Migration Gate Plugin" "Плагин-инструмент уровня агента (наш единственный существенный код). Регистрируется как ~memory и ~todo, перехватывается AIAgent до обычной диспетчеризации в registry. Даёт то, чего нет в Hermes «из коробки»: блокирующий GATE (а не дисциплину на уровне промпта) и числовую проверку допусков по diff (а не «модель сама посчитает в уме»)" "Python-плагин, ~/.hermes/plugins/ или .hermes/plugins/" {
-                gate_tool = component "Инструмент migration_gate" "Инструмент с параметром action (status, confirm_gate, record_diff, choose_platforms), по аналогии с memory(action=add/replace/remove). confirm_gate физически не возвращает управление модели без явного подтверждения инженера: тот же механизм approval-callback, что инструмент терминала использует для опасных команд" "инструмент уровня агента"
+                gate_tool = component "Инструмент migration_gate" "Инструмент с параметром action (status, confirm_gate, record_diff, choose_platforms), по аналогии с memory(action=add/replace/remove). confirm_gate физически не возвращает управление модели без явного подтверждения инженера: pre_tool_call возвращает approve с уникальным rule_key, Hermes задаёт вопрос в том же approval-gate, что и для опасных команд, а GATE засчитывается только при записанном хуком post_approval_response ответе человека (yolo и approvals.mode=off не проходят). Порядок проверяется в коде: принимается только следующий по порядку GATE, запрос на другой блокируется" "инструмент уровня агента"
                 gate_tolerance = component "Tolerance Judge" "torch-onnx=1e-4, onnx-engine=1e-2, torch-engine=1e-2: проверка в коде, а не в LLM. Получает структурированный JSON от субагента (через delegate_task и наш контракт в промпте «верни строго {ok,summary,diffs}») и сам решает: допустимо или вне допуска" "чистая функция"
-                gate_policy = component "Command Policy" "Правила для вызовов терминала и git до выполнения: запрет деструктивных команд вне списка, запись только внутри репозитория модели, git push только в ветку migrate-<model> и без --force, сетевые обращения только к разрешённым хостам. Реализуется хуком pre_tool_call, который может заблокировать вызов до выполнения; если хук не ответил вовремя, вызов блокируется. Дополняет встроенное обнаружение опасных команд Hermes (ADR-005)" "хук pre_tool_call, правила в конфиге"
-                gate_context_guard = component "Context Guard" "Обрабатывает результаты инструментов до попадания в контекст модели: добавляет наши правила секретов (токены ClearML и GitLab, внутренние хосты) поверх встроенного маскирования Hermes и оборачивает недоверенный контент (код репозитория, логи ClearML, вывод команд) в явные границы с пометкой. Срабатывание фиксируется событием телеметрии (ADR-005)" "хуки transform_tool_result и transform_terminal_output"
-                gate_api_check = component "API Check" "Перед завершением хода, в котором агент правил код, сверяет вызовы библиотеки migration в изменённых файлах с контрактами METADATA. Если вызова нет в контрактах, возвращает агента на доработку (встроенный предел Hermes: не более 3 раз за ход). Даёт метрику API Faithfulness прямо в потоке работы (ADR-005)" "хук pre_verify"
-                gate_budget = component "Token Budget" "Считает токены по ответам провайдера и при превышении лимита на сессию или фазу блокирует вызовы инструментов, так что цикл заканчивается. Работает вместе со встроенным лимитом итераций Hermes (max_iterations). Жёсткий лимит дополнительно можно поставить на балансировщике перед LLM (ADR-005)" "хуки post_api_request и pre_tool_call"
-                gate_telemetry = component "Telemetry Exporter" "Подписывается на observer hooks Hermes (провайдер, инструменты, подтверждения, субагенты, skills) и добавляет события GATE, допусков и защитных компонентов. Отдаёт метрики для Prometheus и трассы OTEL. Только числа и малокардинальные метки (phase, model, skill, tool, status, role, team), тела промптов, ответов и код не экспортируются; сессии различаются только в трассах и логах. Роль и команда берутся из локальной конфигурации профиля, личный ключ в метки не попадает. Стоимость запроса считает по токенам, так как Hermes не оценивает стоимость локальных моделей (ADR-005)" "observer hooks, Prometheus, OTLP"
-                gate_state = component "State Writer" "Пишет MIGRATION_STATE.md при каждом confirm_gate. Файловый контракт тот же, что в MVP, для совместимости с библиотекой migration и ручным чтением человеком" "файл состояния"
+                gate_policy = component "Command Policy" "Правила для вызовов терминала и git до выполнения: запрет деструктивных команд вне списка, запись только внутри репозитория модели, git push только в ветку migrate-<model> и без --force, сетевые обращения только к разрешённым хостам. Реализуется хуком pre_tool_call, который может заблокировать вызов до выполнения; если хук не ответил вовремя, вызов блокируется. Дополняет встроенное обнаружение опасных команд Hermes (ADR-004)" "хук pre_tool_call, правила в конфиге"
+                gate_context_guard = component "Context Guard" "Обрабатывает результаты инструментов до попадания в контекст модели: добавляет наши правила секретов (токены ClearML и GitLab, внутренние хосты) поверх встроенного маскирования Hermes и оборачивает недоверенный контент (код репозитория, логи ClearML, вывод команд) в явные границы с пометкой. Срабатывание фиксируется событием телеметрии (ADR-004)" "хуки transform_tool_result и transform_terminal_output"
+                gate_api_check = component "API Check" "Перед завершением хода, в котором агент правил код, сверяет вызовы библиотеки migration в изменённых файлах с контрактами METADATA. Если вызова нет в контрактах, возвращает агента на доработку (встроенный предел Hermes: не более 3 раз за ход). Даёт метрику API Faithfulness прямо в потоке работы (ADR-004)" "хук pre_verify"
+                gate_budget = component "Token Budget" "Считает токены по ответам провайдера и при превышении лимита на сессию или фазу блокирует вызовы инструментов, так что цикл заканчивается. Работает вместе со встроенным лимитом итераций Hermes (max_iterations). Жёсткий лимит дополнительно можно поставить на балансировщике перед LLM (ADR-004)" "хуки post_api_request и pre_tool_call"
+                gate_telemetry = component "Telemetry Exporter" "Подписывается на observer hooks Hermes (провайдер, инструменты, подтверждения, субагенты, skills) и добавляет события GATE, допусков и защитных компонентов. Отдаёт метрики для Prometheus и трассы OTEL. Только числа и малокардинальные метки (phase, model, skill, tool, status, role, team), тела промптов, ответов и код не экспортируются; сессии различаются только в трассах и логах. Роль и команда берутся из локальной конфигурации профиля, личный ключ в метки не попадает. Стоимость запроса считает по токенам, так как Hermes не оценивает стоимость локальных моделей (ADR-004)" "observer hooks, Prometheus, OTLP"
+                gate_state = component "State Writer" "Пишет deploy/state/<model>.md (STATE_TEMPLATE.md библиотеки) при каждом confirm_gate: статусы GATE ☐/⏳/✅ меняет только он, попытки агента изменить их файловыми инструментами блокирует Command Policy" "файл состояния"
             }
 
             // --- Distribution: как это раздаётся в команде (задокументированная практика Hermes) ---
@@ -170,7 +170,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             hermes_agent.hermes_loop -> gate_plugin.gate_tool "tool_call: migration_gate(action=..., ...), перехвачено до registry, как memory и todo"
             gate_plugin.gate_tool -> gate_plugin.gate_tolerance "diff: допустимо или вне допуска"
             gate_plugin.gate_tool -> gate_plugin.gate_state "Подтверждённый GATE: запись прогресса"
-            gate_plugin.gate_state -> repo "Пишет MIGRATION_STATE.md"
+            gate_plugin.gate_state -> repo "Пишет deploy/state/<model>.md"
             gate_plugin.gate_tool -> hermes_agent.hermes_loop "Блокирует до явного подтверждения: раньше управление модели не возвращается"
 
             hermes_agent.hermes_terminal -> repo "Чтение, запись, коммит; команды окружения; конвертация через test-tools"
@@ -266,7 +266,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
                 }
 
                 deploymentNode "Кластер инференса LLM" "GPU-пул с taint, namespace llm-inference" "" {
-                    deploymentNode "Балансировщик нагрузки" "L7-роутер LLM (ADR-007): проверка состояния, переключение при отказе, учёт и лимиты нагрузки по личному ключу; веса canary за одним алиасом модели (1% -> 5% -> 100% ключей, липко по ключу), версия в поле model ответа" "" {
+                    deploymentNode "Балансировщик нагрузки" "L7-роутер LLM: проверка состояния, переключение при отказе, учёт и лимиты нагрузки по личному ключу; веса canary за одним алиасом модели (1% -> 5% -> 100% ключей, липко по ключу), версия в поле model ответа" "" {
                         deploymentNode "Основная зона" "GPU-узлы: stable и canary-версии модели" "" {
                             containerInstance prod.hermes_llm
                         }
@@ -353,7 +353,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
         component prod.gate_plugin "Prod_C3_Component_GatePlugin" {
             include *
             autolayout lr
-            description "C3, компоненты (Production): Migration Gate Plugin. GATE и проверка допусков, Command Policy (pre_tool_call), Context Guard (очистка результатов инструментов), API Check (pre_verify), Token Budget и Telemetry Exporter (observer hooks). Все защитные компоненты работают внутри процесса Hermes на хуках (ADR-005)"
+            description "C3, компоненты (Production): Migration Gate Plugin. GATE и проверка допусков, Command Policy (pre_tool_call), Context Guard (очистка результатов инструментов), API Check (pre_verify), Token Budget и Telemetry Exporter (observer hooks). Все защитные компоненты работают внутри процесса Hermes на хуках (ADR-004)"
         }
 
         deployment prod "Production" "Prod_C4_Deployment" {
@@ -389,7 +389,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             ci -> lakefs "1. Commit квантованных весов кандидата"
             ci -> evals "2. Эталонный набор и red team на staging-эндпоинте с кандидатом; сравнение с базовым прогоном текущей модели"
             prod.hermes_llm -> lakefs "3. Сервис поднимает canary-версию из commit кандидата рядом со stable за тем же алиасом"
-            prod.hermes_agent -> prod.hermes_llm "4. Инстансы инженеров вызывают алиас; L7-роутер направляет 1% -> 5% -> 100% личных ключей на canary, липко по ключу (ADR-007)"
+            prod.hermes_agent -> prod.hermes_llm "4. Инстансы инженеров вызывают алиас; L7-роутер направляет 1% -> 5% -> 100% личных ключей на canary, липко по ключу"
             prod.gate_plugin -> obs "5. Телеметрия с меткой model из ответа: canary и stable сравниваются в одном окне"
             obs -> prod.hermes_llm "6. Деградация (ошибки, p95, отклонения на GATE, итерации): автооткат, вес canary = 0"
 
@@ -448,7 +448,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             description "Путь одного факта в MEMORY.md и USER.md: по умолчанию остаётся локальным навсегда (жёстко исключён из skills_distribution, «инвариант, покрытый регрессионными тестами» в терминах Hermes). Единственный путь до команды: вручную переписать как skill и пройти PR-процесс с предыдущей диаграммы"
         }
 
-        // Последовательность: один вызов инструмента под защитой плагина и телеметрия (ADR-005).
+        // Последовательность: один вызов инструмента под защитой плагина и телеметрия (ADR-004).
         dynamic prod.gate_plugin "Prod_Guarded_Tool_Call" {
             prod.hermes_agent -> prod.gate_plugin.gate_policy "1. Модель запросила инструмент: хук pre_tool_call передаёт имя и аргументы"
             prod.gate_plugin.gate_policy -> prod.hermes_agent "2. Решение: разрешить, потребовать подтверждение или заблокировать (если хук не ответил вовремя, вызов блокируется)"
@@ -460,7 +460,7 @@ workspace "Migration Copilot" "Агентный ассистент для инт
             prod.gate_plugin.gate_api_check -> prod.hermes_agent "8. Если вызова нет в контрактах, агент возвращается на доработку"
 
             autolayout lr
-            description "Путь одного вызова инструмента: проверка политики до выполнения, очистка результата до попадания в контекст, телеметрия и проверка API перед завершением хода. Всё работает внутри процесса Hermes на хуках (ADR-005)"
+            description "Путь одного вызова инструмента: проверка политики до выполнения, очистка результата до попадания в контекст, телеметрия и проверка API перед завершением хода. Всё работает внутри процесса Hermes на хуках (ADR-004)"
         }
 
         // ---------- MVP views ----------
